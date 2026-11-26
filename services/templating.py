@@ -15,6 +15,8 @@ ALLOWED = {
 # Ключи настроек: заданные админом ссылки для {join_url} и {join_short_url}
 CUSTOM_JOIN_KEY = "join_url_custom"
 CUSTOM_SHORT_KEY = "join_short_url_custom"
+CUSTOM_ID_KEY = "meeting_id_custom"
+CUSTOM_PASSCODE_KEY = "passcode_custom"
 
 DEFAULT_TEMPLATE = (
     "Ваша встреча одобрена ✅\n\n"
@@ -73,11 +75,13 @@ def effective_link(link_kind: str | None, api_url: str, custom_join_url: str = "
     return join_url or short_url
 
 
-def context_for(m: Meeting, custom_join_url: str = "", custom_short_url: str = "") -> dict[str, str]:
+def context_for(m: Meeting, custom_join_url: str = "", custom_short_url: str = "",
+                custom_meeting_id: str = "", custom_passcode: str = "") -> dict[str, str]:
     start = m.start_at.astimezone(config.TZ)
     rule = rule_of(m)
     join_url, short_url = resolve_links(
         getattr(m, "link_kind", None), m.zoom_join_url or "", custom_join_url, custom_short_url)
+    main = getattr(m, "link_kind", None) != Link.ALT
     return {
         "title": m.title,
         "committee": m.committee,
@@ -86,15 +90,16 @@ def context_for(m: Meeting, custom_join_url: str = "", custom_short_url: str = "
         "duration": _duration_text(m.duration_min),
         "join_url": join_url,
         "join_short_url": short_url,
-        "meeting_id": m.zoom_meeting_id or "",
-        "passcode": m.zoom_passcode or "",
+        "meeting_id": (custom_meeting_id if main else "") or m.zoom_meeting_id or "",
+        "passcode": (custom_passcode if main else "") or m.zoom_passcode or "",
         "author": m.author_name,
         "recurrence": describe(rule) if rule else "",
     }
 
 
-def render(template: str, m: Meeting, custom_join_url: str = "", custom_short_url: str = "") -> str:
+def render(template: str, m: Meeting, custom_join_url: str = "", custom_short_url: str = "",
+           custom_meeting_id: str = "", custom_passcode: str = "") -> str:
     """Если сохранённый шаблон вдруг некорректен — используем шаблон по умолчанию."""
     if validate_template(template) is not None:
         template = DEFAULT_TEMPLATE
-    return template.format_map(context_for(m, custom_join_url, custom_short_url)).strip()
+    return template.format_map(context_for(m, custom_join_url, custom_short_url, custom_meeting_id, custom_passcode)).strip()
