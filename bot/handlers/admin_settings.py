@@ -158,7 +158,8 @@ async def tpl_save(message: Message, state: FSMContext):
     await state.clear()
     preview = templating.render(
         text, _sample_meeting(),
-        await _current(templating.CUSTOM_JOIN_KEY), await _current(templating.CUSTOM_SHORT_KEY))
+        await _current(templating.CUSTOM_JOIN_KEY), await _current(templating.CUSTOM_SHORT_KEY),
+        await _current(templating.CUSTOM_ID_KEY), await _current(templating.CUSTOM_PASSCODE_KEY))
     await message.answer(
         "Шаблон сохранён ✅ Пример:\n\n" + preview
         + "\n\n(Дополнительный текст отправляется отдельным сообщением после инструкции.)",
@@ -214,7 +215,8 @@ async def extra_clear(cb: CallbackQuery):
 
 # ------------------------------------------------------------------ ссылки для {join_url} / {join_short_url}
 
-LINK_KEYS = {"join_url": templating.CUSTOM_JOIN_KEY, "join_short_url": templating.CUSTOM_SHORT_KEY}
+LINK_KEYS = {"join_url": templating.CUSTOM_JOIN_KEY, "join_short_url": templating.CUSTOM_SHORT_KEY,
+             "meeting_id": templating.CUSTOM_ID_KEY, "passcode": templating.CUSTOM_PASSCODE_KEY}
 
 
 @router.callback_query(Adm.filter(F.a == "links"))
@@ -222,19 +224,27 @@ async def links_show(cb: CallbackQuery):
     await cb.answer()
     join = await _current(templating.CUSTOM_JOIN_KEY)
     short = await _current(templating.CUSTOM_SHORT_KEY)
-    none = "не задана"
+    meeting_id = await _current(templating.CUSTOM_ID_KEY)
+    passcode = await _current(templating.CUSTOM_PASSCODE_KEY)
+    none = "не задано"
     text = (
         "Ссылки в инструкции автору:\n\n"
         f"{{join_url}}: {join or none}\n"
-        f"{{join_short_url}}: {short or none}\n\n"
+        f"{{join_short_url}}: {short or none}\n"
+        f"{{meeting_id}}: {meeting_id or none}\n"
+        f"{{passcode}}: {passcode or none}\n\n"
         "Если задана хотя бы одна из ссылок, в инструкцию подставляются только заданные "
         "(незаданная остаётся пустой). Ссылка из Zoom берётся, если не задана ни одна "
-        "или для встречи создана отдельная комната.")
+        "или для встречи создана отдельная комната. ID и код доступа основной комнаты "
+        "берутся из настроек, если заданы. Для отдельной комнаты все данные из Zoom.")
     b = InlineKeyboardBuilder()
     b.button(text="Изменить {join_url}", callback_data=Adm(a="link_edit", v="join_url"))
     b.button(text="Изменить {join_short_url}", callback_data=Adm(a="link_edit", v="join_short_url"))
     b.button(text="Очистить {join_url}", callback_data=Adm(a="link_clear", v="join_url"))
     b.button(text="Очистить {join_short_url}", callback_data=Adm(a="link_clear", v="join_short_url"))
+    for var in ("meeting_id", "passcode"):
+        b.button(text=f"Изменить {{{var}}}", callback_data=Adm(a="link_edit", v=var))
+        b.button(text=f"Очистить {{{var}}}", callback_data=Adm(a="link_clear", v=var))
     b.adjust(2)
     await cb.message.answer(text, reply_markup=b.as_markup(), parse_mode=None)
 
@@ -248,28 +258,39 @@ async def link_edit(cb: CallbackQuery, callback_data: Adm, state: FSMContext):
     await state.set_state(AdminFSM.link_value)
     await state.update_data(link_key=callback_data.v)
     await cb.message.answer(
-        f"Пришлите ссылку для {{{callback_data.v}}} (начинается с https://). /cancel — отмена.",
+        ({"meeting_id": "Введите ID встречи (10 или 11 цифр).",
+          "passcode": "Введите код доступа основной комнаты."}.get(callback_data.v)
+         or f"Пришлите ссылку для {{{callback_data.v}}} (начинается с https://).")
+        + " /cancel — отмена.",
         parse_mode=None)
 
 
 @router.message(AdminFSM.link_value, F.text)
 async def link_save(message: Message, state: FSMContext):
     url = message.text.strip()
-    if not url.startswith("https://") or len(url) > 500 or any(ch.isspace() for ch in url):
-        await message.answer(
-            "Нужна ссылка вида https://... без пробелов (до 500 символов). "
-            "Пришлите снова или /cancel.", parse_mode=None)
-        return
     var = (await state.get_data()).get("link_key")
     if var not in LINK_KEYS:
         await state.clear()
         await message.answer("Что-то пошло не так, начните заново.")
         return
+    if var == "meeting_id":
+        url = url.replace(" ", "").replace("-", "")
+        valid = url.isascii() and url.isdigit() and len(url) in (10, 11)
+        hint = "Нужен ID встречи из 10 или 11 цифр."
+    elif var == "passcode":
+        valid = bool(url) and len(url) <= 32 and not any(ch.isspace() for ch in url)
+        hint = "Нужен непустой код доступа без пробелов (до 32 символов)."
+    else:
+        valid = url.startswith("https://") and len(url) <= 500 and not any(ch.isspace() for ch in url)
+        hint = "Нужна ссылка вида https://... без пробелов (до 500 символов)."
+    if not valid:
+        await message.answer(hint + " Пришлите снова или /cancel.", parse_mode=None)
+        return
     async with repo.Session() as s:
         await repo.set_setting(s, LINK_KEYS[var], url)
     await links.refresh_cache()
     await state.clear()
-    await message.answer(f"Ссылка для {{{var}}} сохранена ✅", parse_mode=None)
+    await message.answer(f"Значение {{{var}}} сохранено ✅", parse_mode=None)
 
 
 @router.callback_query(Adm.filter(F.a == "link_clear"))
@@ -282,8 +303,9 @@ async def link_clear(cb: CallbackQuery, callback_data: Adm):
         await repo.set_setting(s, LINK_KEYS[callback_data.v], "")
     await links.refresh_cache()
     await cb.message.answer(
-        f"Ссылка для {{{callback_data.v}}} очищена. Если не задана ни одна ссылка, "
-        "подставляется ссылка из Zoom.", parse_mode=None)
+        f"Значение {{{callback_data.v}}} очищено. "
+        "Если ID или код не задан, используется значение Zoom. "
+        "Для ссылок Zoom используется, если не задана ни одна ссылка.", parse_mode=None)
 
 
 # ------------------------------------------------------------------ ссылка на календарь для пользователей
