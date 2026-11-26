@@ -95,7 +95,9 @@ async def render_instruction(m: Meeting) -> str:
         tpl = await repo.get_setting(s, "template") or templating.DEFAULT_TEMPLATE
         custom_join = await repo.get_setting(s, templating.CUSTOM_JOIN_KEY)
         custom_short = await repo.get_setting(s, templating.CUSTOM_SHORT_KEY)
-    text = templating.render(tpl, m, custom_join, custom_short)
+        custom_id = await repo.get_setting(s, templating.CUSTOM_ID_KEY)
+        custom_passcode = await repo.get_setting(s, templating.CUSTOM_PASSCODE_KEY)
+    text = templating.render(tpl, m, custom_join, custom_short, custom_id, custom_passcode)
     if m.link_kind == Link.ALT:
         text = ALT_NOTE + "\n\n" + text
     return text
